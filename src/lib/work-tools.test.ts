@@ -4,6 +4,7 @@ import {
   addBusinessDays,
   brazilHolidays,
   businessDaysBetween,
+  calcIcmsPisCofins,
   cleanAndIdentify,
   dueDateFromFactor,
   easterSunday,
@@ -12,6 +13,7 @@ import {
   isValidCPF,
   parseAccessKey,
   parseBoleto,
+  parseMoneyBR,
 } from "./work-tools";
 
 describe("feriados e dias úteis", () => {
@@ -159,5 +161,40 @@ describe("só números", () => {
     expect(cleanAndIdentify("12.ABC.345/01DE-35")).toMatchObject({ kind: "cnpj", valid: true, clean: "12ABC34501DE35" });
     expect(cleanAndIdentify("529.982.247-25")).toMatchObject({ kind: "cpf", valid: true });
     expect(isValidCPF("111.111.111-11")).toBe(false);
+  });
+});
+
+describe("ICMS e PIS/COFINS", () => {
+  it("tira 12% de ICMS e calcula 9,25% sobre a base", () => {
+    expect(calcIcmsPisCofins(1000, 12)).toEqual({
+      value: 1000,
+      icmsRate: 12,
+      icms: 120,
+      base: 880,
+      pis: 14.52,
+      cofins: 66.88,
+      pisCofins: 81.4,
+      net: 798.6,
+    });
+  });
+
+  it("funciona com 18% de ICMS", () => {
+    const r = calcIcmsPisCofins(1000, 18);
+    expect(r.base).toBe(820);
+    expect(r.pisCofins).toBe(75.85);
+    expect(r.net).toBe(744.15);
+  });
+
+  it.each([
+    ["1.000,00", 1000],
+    ["R$ 10.500,90", 10500.9],
+    ["1000", 1000],
+    ["1.000", 1000],
+    ["1234.56", 1234.56],
+    ["12%", 12],
+    ["abc", null],
+    ["", null],
+  ])("lê %s", (raw, value) => {
+    expect(parseMoneyBR(raw)).toBe(value);
   });
 });

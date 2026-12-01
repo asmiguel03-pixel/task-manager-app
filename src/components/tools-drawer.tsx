@@ -10,6 +10,7 @@ import {
   FileCheck,
   Landmark,
   Link,
+  Percent,
   Plus,
   StickyNote,
   Trash2,
@@ -20,6 +21,7 @@ import {
   addBusinessDays,
   cleanAndIdentify,
   businessDaysBetween,
+  calcIcmsPisCofins,
   evaluateExpression,
   formatBoletoLine,
   formatBR,
@@ -27,13 +29,16 @@ import {
   groupKey,
   parseAccessKey,
   parseBoleto,
+  parseMoneyBR,
   weekdayName,
+  type IcmsPisCofins,
 } from "@/lib/work-tools";
 import { btnGhost, cx, IconButton, inputCls } from "./ui";
 
 const STORAGE = {
   notes: "task-manager:tools:notes",
   links: "task-manager:tools:links",
+  taxes: "task-manager:tools:icms-pis-cofins",
 };
 
 function load<T>(key: string, fallback: T): T {
@@ -463,6 +468,234 @@ function BoletoTool() {
   );
 }
 
+// ---------- ICMS e PIS/COFINS ----------
+
+interface TaxEntry extends IcmsPisCofins {
+  id: string;
+  label: string;
+}
+
+const money2 = (n: number) => n.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pctBR = (n: number) => `${n.toLocaleString("pt-BR", { maximumFractionDigits: 4 })}%`;
+
+const TAX_COLUMNS: [string, keyof IcmsPisCofins][] = [
+  ["Valor", "value"],
+  ["ICMS", "icms"],
+  ["Base", "base"],
+  ["PIS", "pis"],
+  ["COFINS", "cofins"],
+  ["PIS+COFINS", "pisCofins"],
+  ["Líquido", "net"],
+];
+
+function IcmsPisCofinsTool() {
+  const uid = useId();
+  const [value, setValue] = useState("");
+  const [rate, setRate] = useState<"12" | "18" | "other">("12");
+  const [other, setOther] = useState("");
+  const [label, setLabel] = useState("");
+  const [entries, setEntries] = useState<TaxEntry[]>([]);
+  const [error, setError] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => setEntries(load<TaxEntry[]>(STORAGE.taxes, [])), []);
+
+  const update = (next: TaxEntry[]) => {
+    setEntries(next);
+    save(STORAGE.taxes, next);
+  };
+
+  const amount = parseMoneyBR(value);
+  const icmsRate = rate === "other" ? parseMoneyBR(other) : Number(rate);
+  const validRate = icmsRate !== null && icmsRate >= 0 && icmsRate < 100;
+  const result = amount !== null && amount > 0 && validRate ? calcIcmsPisCofins(amount, icmsRate) : null;
+
+  const rows: [string, number, boolean][] = result
+    ? [
+        ["Valor da nota", result.value, false],
+        [`ICMS ${pctBR(result.icmsRate)}`, -result.icms, false],
+        ["Base (valor − ICMS)", result.base, false],
+        ["PIS 1,65% s/ base", result.pis, false],
+        ["COFINS 7,6% s/ base", result.cofins, false],
+        ["PIS + COFINS (9,25%)", result.pisCofins, true],
+        ["Líquido (base − 9,25%)", result.net, true],
+      ]
+    : [];
+
+  const add = () => {
+    if (!result) {
+      setError(amount === null || amount <= 0 ? "Digite o valor da nota." : "Alíquota de ICMS inválida.");
+      return;
+    }
+    update([...entries, { ...result, id: newId(), label: label.trim().slice(0, 60) }]);
+    setLabel("");
+    setError("");
+  };
+
+  const total = (k: keyof IcmsPisCofins) => Math.round(entries.reduce((s, e) => s + e[k], 0) * 100) / 100;
+  const excel = [
+    ["Nota", "ICMS %", ...TAX_COLUMNS.map(([h]) => h)].join("\t"),
+    ...entries.map((e, i) =>
+      [e.label || `Nota ${i + 1}`, money2(e.icmsRate), ...TAX_COLUMNS.map(([, k]) => money2(e[k]))].join("\t"),
+    ),
+    ["Total", "", ...TAX_COLUMNS.map(([, k]) => money2(total(k)))].join("\t"),
+  ].join("\n");
+
+  return (
+    <div className="space-y-3">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          add();
+        }}
+        className="space-y-2"
+      >
+        <div>
+          <label htmlFor={`${uid}-value`} className={labelCls}>
+            Valor da nota (R$)
+          </label>
+          <input
+            id={`${uid}-value`}
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            onBlur={() => amount !== null && amount > 0 && setValue(money2(amount))}
+            inputMode="decimal"
+            placeholder="Ex.: 1.000,00"
+            aria-invalid={!!value.trim() && amount === null}
+            className={cx(inputCls, "font-mono")}
+          />
+        </div>
+        <div>
+          <span id={`${uid}-rate`} className={labelCls}>
+            Alíquota de ICMS
+          </span>
+          <div role="group" aria-labelledby={`${uid}-rate`} className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-0.5 text-xs dark:bg-zinc-800">
+            {(
+              [
+                ["12", "12%"],
+                ["18", "18%"],
+                ["other", "Outra"],
+              ] as const
+            ).map(([v, l]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={rate === v}
+                onClick={() => setRate(v)}
+                className={cx(
+                  "rounded-md px-2 py-1.5 font-medium",
+                  rate === v ? "bg-white shadow-sm dark:bg-zinc-900" : "text-zinc-500",
+                )}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+          {rate === "other" && (
+            <input
+              value={other}
+              onChange={(e) => setOther(e.target.value)}
+              inputMode="decimal"
+              placeholder="Ex.: 7 ou 4"
+              aria-label="Outra alíquota de ICMS (%)"
+              aria-invalid={!!other.trim() && !validRate}
+              className={cx(inputCls, "mt-2 font-mono")}
+            />
+          )}
+        </div>
+
+        <div className="rounded-lg bg-indigo-50 p-3 text-sm dark:bg-indigo-950/40" aria-live="polite">
+          {result ? (
+            <dl className="space-y-1">
+              {rows.map(([k, v, strong]) => (
+                <div key={k} className={cx("flex items-center gap-2", strong && "font-semibold text-indigo-700 dark:text-indigo-300")}>
+                  <dt className={cx("min-w-0 flex-1", !strong && "text-zinc-600 dark:text-zinc-400")}>{k}</dt>
+                  <dd className="whitespace-nowrap font-mono tabular-nums">{brl(v)}</dd>
+                  {strong && <CopyButton text={money2(v)} label={`Copiar ${k}`} />}
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-zinc-500">Digite o valor da nota para ver o cálculo.</p>
+          )}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="Nº da NF ou fornecedor (opcional)"
+            aria-label="Descrição da nota"
+            maxLength={60}
+            className={inputCls}
+          />
+          <button type="submit" className={cx(smallBtn, "h-9 shrink-0")} aria-label="Adicionar à lista">
+            <Plus className="size-4" aria-hidden />
+          </button>
+        </div>
+        {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+      </form>
+
+      {entries.length > 0 && (
+        <div className="space-y-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+          <ul className="space-y-1">
+            {entries.map((e, i) => (
+              <li key={e.id} className="flex items-center gap-2 rounded-md bg-zinc-50 px-2 py-1 text-xs dark:bg-zinc-800/60">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">
+                    {e.label || `Nota ${i + 1}`} <span className="font-normal text-zinc-500">· ICMS {pctBR(e.icmsRate)}</span>
+                  </p>
+                  <p className="font-mono tabular-nums text-zinc-500">
+                    {brl(e.value)} → PIS/COFINS {brl(e.pisCofins)}
+                  </p>
+                </div>
+                <IconButton label={`Remover ${e.label || `nota ${i + 1}`}`} onClick={() => update(entries.filter((x) => x.id !== e.id))}>
+                  <Trash2 className="size-3.5" aria-hidden />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+          <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 rounded-lg bg-indigo-50 p-2 text-xs dark:bg-indigo-950/40">
+            <dt className="text-zinc-600 dark:text-zinc-400">Total das notas ({entries.length})</dt>
+            <dd className="text-right font-mono tabular-nums">{brl(total("value"))}</dd>
+            <dt className="text-zinc-600 dark:text-zinc-400">Total ICMS</dt>
+            <dd className="text-right font-mono tabular-nums">{brl(total("icms"))}</dd>
+            <dt className="font-semibold">Total PIS + COFINS</dt>
+            <dd className="text-right font-mono font-semibold tabular-nums">{brl(total("pisCofins"))}</dd>
+            <dt className="font-semibold">Total líquido</dt>
+            <dd className="text-right font-mono font-semibold tabular-nums">{brl(total("net"))}</dd>
+          </dl>
+          <div className="flex items-center gap-2">
+            <span className="flex flex-1 items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400">
+              <CopyButton text={excel} label="Copiar lista para o Excel" />
+              Copiar para o Excel
+            </span>
+            <button
+              type="button"
+              className={smallBtn}
+              onClick={() => {
+                if (!confirmClear) {
+                  setConfirmClear(true);
+                  setTimeout(() => setConfirmClear(false), 3000);
+                  return;
+                }
+                setConfirmClear(false);
+                update([]);
+              }}
+            >
+              {confirmClear ? "Toque de novo para limpar" : "Limpar lista"}
+            </button>
+          </div>
+        </div>
+      )}
+      <p className="text-xs text-zinc-500">
+        Tira o ICMS do valor e calcula PIS 1,65% + COFINS 7,6% (9,25%) sobre a base. Arredonda em centavos a cada etapa.
+        A lista fica salva só neste aparelho.
+      </p>
+    </div>
+  );
+}
+
 // ---------- Links úteis ----------
 
 interface SavedLink {
@@ -619,6 +852,9 @@ export function ToolsDrawer({ open, onClose }: { open: boolean; onClose: () => v
           </Section>
           <Section title="Validar chave, CNPJ ou CPF" Icon={FileCheck}>
             <AccessKeyTool />
+          </Section>
+          <Section title="ICMS e PIS/COFINS (9,25%)" Icon={Percent}>
+            <IcmsPisCofinsTool />
           </Section>
           <Section title="Verificar boleto" Icon={Landmark}>
             <BoletoTool />

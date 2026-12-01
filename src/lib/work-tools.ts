@@ -628,3 +628,52 @@ export function cleanAndIdentify(raw: string): CleanResult {
   }
   return { clean: d, kind: "unknown", valid: false, label: `${d.length} dígitos` };
 }
+
+// ---------- ICMS e crédito de PIS/COFINS ----------
+
+/** Alíquotas de PIS e COFINS no regime não cumulativo (somam 9,25%). */
+export const PIS_RATE = 1.65;
+export const COFINS_RATE = 7.6;
+
+const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/**
+ * Lê um valor em reais escrito do jeito brasileiro ("1.000,00", "R$ 1000", "12%")
+ * ou com ponto decimal ("1234.56"). Devolve `null` se não for um número.
+ */
+export function parseMoneyBR(raw: string): number | null {
+  let s = raw.trim().replace(/[R$\s%]/g, "");
+  if (!s) return null;
+  if (s.includes(",")) s = s.replace(/\./g, "").replace(",", ".");
+  else if ((s.match(/\./g) ?? []).length > 1 || /\.\d{3}$/.test(s)) s = s.replace(/\./g, "");
+  if (!/^-?\d*\.?\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+export interface IcmsPisCofins {
+  value: number;
+  icmsRate: number;
+  icms: number;
+  /** Valor da nota menos o ICMS. */
+  base: number;
+  pis: number;
+  cofins: number;
+  /** PIS + COFINS (9,25% da base). */
+  pisCofins: number;
+  /** Base menos PIS e COFINS. */
+  net: number;
+}
+
+/**
+ * Tira o ICMS do valor e calcula PIS (1,65%) e COFINS (7,6%) sobre a base que sobra.
+ * Arredonda em centavos a cada etapa, como na nota.
+ */
+export function calcIcmsPisCofins(value: number, icmsRate: number): IcmsPisCofins {
+  const icms = round2((value * icmsRate) / 100);
+  const base = round2(value - icms);
+  const pis = round2((base * PIS_RATE) / 100);
+  const cofins = round2((base * COFINS_RATE) / 100);
+  const pisCofins = round2(pis + cofins);
+  return { value, icmsRate, icms, base, pis, cofins, pisCofins, net: round2(base - pisCofins) };
+}
